@@ -1,0 +1,37 @@
+@host = http://localhost:5080
+
+### Create a payment (run twice: the second call returns 200 with the same body)
+POST {{host}}/payments
+Content-Type: application/json
+Idempotency-Key: 7f1c2a9e-0d4b-4a51-9d1e-3b6f0c8a1234
+
+{
+  "customerId": "C-1001",
+  "amount": 1500.00,
+  "currency": "INR"
+}
+
+### Same key, different body: 409 Conflict
+POST {{host}}/payments
+Content-Type: application/json
+Idempotency-Key: 7f1c2a9e-0d4b-4a51-9d1e-3b6f0c8a1234
+
+{
+  "customerId": "C-1001",
+  "amount": 9999.00,
+  "currency": "INR"
+}
+
+### Over the limit: 422
+POST {{host}}/payments
+Content-Type: application/json
+Idempotency-Key: {{$guid}}
+
+{
+  "customerId": "C-2001",
+  "amount": 50000.00,
+  "currency": "INR"
+}
+
+### Get a payment
+GET {{host}}/payments/7f1c2a9e-0d4b-4a51-9d1e-3b6f0c8a1234
