@@ -7,6 +7,7 @@ using OpenTelemetry.Trace;
 using Payments.Api.Auth;
 using Payments.Api.Endpoints;
 using Payments.Api.ErrorHandling;
+using Payments.Api.Messaging;
 using Payments.Application;
 using Payments.Application.Diagnostics;
 using Payments.Infrastructure;
@@ -17,6 +18,9 @@ var builder = WebApplication.CreateBuilder(args);
 // ---------- Application and infrastructure ----------
 builder.Services.AddApplication(builder.Configuration);
 builder.Services.AddInfrastructure(builder.Configuration);
+
+// ---------- Entry points that are not HTTP ----------
+builder.Services.AddPaymentCommands(builder.Configuration);   // the "payment-commands" queue
 
 // ---------- Errors: Problem Details for everything ----------
 builder.Services.AddProblemDetails(options =>

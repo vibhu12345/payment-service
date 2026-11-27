@@ -4,6 +4,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Payments.Application\Payments.Application.csproj" />
+    <!-- For the queue adapter (ProcessPaymentMessageHandler), which lives at the edge with the endpoints -->
+    <ProjectReference Include="..\..\src\Payments.Api\Payments.Api.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Azure.Identity" />

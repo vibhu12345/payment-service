@@ -5,11 +5,12 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Payments.Application.Payments;
 
-namespace Payments.Infrastructure.Messaging;
+namespace Payments.Api.Messaging;
 
 /// <summary>
 /// Listens to the "payment-commands" queue and hands each message to the same payment logic as the API.
 /// This class only deals with the transport: reading, completing, retrying and dead-lettering messages.
+/// It runs in the API's process as a hosted service (a background task), so one image serves both entry points.
 /// </summary>
 internal sealed class PaymentCommandConsumer(
     ServiceBusClient client,
@@ -83,8 +84,13 @@ internal sealed class PaymentCommandConsumer(
             logger.LogInformation("Payment command {RequestId}: {Outcome} (delivery {DeliveryCount})",
                 message.MessageId, outcome, message.DeliveryCount);
 
-            if (outcome == MessageOutcome.InProgress)
-                return;   // leave it unsettled: the lock expires and Service Bus delivers it again a little later
+            if (outcome == MessageOutcome.MessageIdReused)
+            {
+                // A sender bug: the same MessageId for a different command. Keep it for someone to look at.
+                await args.DeadLetterMessageAsync(message, "MessageIdReused",
+                    "This MessageId was already used for a different payment command.");
+                return;
+            }
 
             await args.CompleteMessageAsync(message);
         }

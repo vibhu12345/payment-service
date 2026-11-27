@@ -1,4 +1,4 @@
-namespace Payments.Infrastructure.Messaging;
+namespace Payments.Api.Messaging;
 
 /// <summary>Settings for the queue entry point ("PaymentCommands").</summary>
 public sealed class PaymentCommandOptions

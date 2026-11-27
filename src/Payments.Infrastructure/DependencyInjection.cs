@@ -44,6 +44,7 @@ public static class DependencyInjection
         services.AddScoped<IPaymentRepository, EfPaymentRepository>();
         services.AddScoped<IOutbox, EfOutbox>();
         services.AddScoped<IUnitOfWork, EfUnitOfWork>();
+        services.AddScoped<IInbox, EfInbox>();   // queue consumers: "handled" records, saved with the work
 
         // Idempotency: the API's .WithIdempotency() filter uses this store
         services.AddScoped<IIdempotencyStore, EfIdempotencyStore>();
@@ -147,16 +148,6 @@ public static class DependencyInjection
         {
             services.AddSingleton<IEventPublisher, LoggingEventPublisher>();
         }
-
-        // The second entry point: payment commands from a queue, handled by the same logic as the API
-        services.AddOptions<PaymentCommandOptions>()
-            .Bind(configuration.GetSection(PaymentCommandOptions.SectionName))
-            .Validate(o => !o.Enabled || serviceBus.IsConfigured, "PaymentCommands:Enabled needs ServiceBus to be configured.")
-            .Validate(o => o.MaxConcurrentCalls is > 0 and <= 100, "PaymentCommands:MaxConcurrentCalls must be between 1 and 100.")
-            .ValidateOnStart();
-
-        if (serviceBus.IsConfigured && configuration.GetValue(PaymentCommandOptions.SectionName + ":Enabled", defaultValue: false))
-            services.AddHostedService<PaymentCommandConsumer>();
 
         services.AddOptions<OutboxOptions>()
             .Bind(configuration.GetSection(OutboxOptions.SectionName))

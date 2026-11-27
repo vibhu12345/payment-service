@@ -8,7 +8,7 @@ namespace Payments.Application.Payments;
 /// Fingerprint of the request body. If a client reuses an idempotency key with a different body,
 /// the hashes differ and the request is rejected instead of silently returning the old result.
 /// </summary>
-internal static class RequestHasher
+public static class RequestHasher
 {
     public static string Compute(ProcessPaymentCommand command)
     {

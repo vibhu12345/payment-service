@@ -2,7 +2,6 @@ using System.Diagnostics.Metrics;
 using Payments.Application.Abstractions;
 using Payments.Application.Customers;
 using Payments.Application.Exceptions;
-using Payments.Application.Idempotency;
 using Payments.Domain.Payments;
 
 namespace Payments.UnitTests.Fakes;
@@ -15,6 +14,7 @@ internal sealed class InMemoryStore
 {
     public Dictionary<string, Payment> Payments { get; } = new();
     public List<object> PublishedEvents { get; } = [];
+    public Dictionary<(string Consumer, string MessageId), InboxRecord> Inbox { get; } = new();
 }
 
 internal sealed class FakePaymentRepository(InMemoryStore store) : IPaymentRepository
@@ -33,32 +33,62 @@ internal sealed class FakeOutbox : IOutbox
     public void Enqueue<TEvent>(TEvent integrationEvent) where TEvent : class => Pending.Add(integrationEvent);
 }
 
-internal sealed class FakeUnitOfWork(InMemoryStore store, FakePaymentRepository payments, FakeOutbox outbox) : IUnitOfWork
+/// <summary>Inbox records staged until the unit of work commits, like the EF Core change tracker.</summary>
+internal sealed class FakeInbox(InMemoryStore store) : IInbox
 {
-    /// <summary>Runs just before the commit: lets a test insert a competing payment (a race).</summary>
+    public Dictionary<(string Consumer, string MessageId), InboxRecord> Pending { get; } = new();
+
+    public Task<InboxRecord?> FindAsync(string consumer, string messageId, CancellationToken ct) =>
+        Task.FromResult(store.Inbox.GetValueOrDefault((consumer, messageId)));
+
+    public void MarkHandled(string consumer, string messageId, string requestHash, string outcome) =>
+        Pending[(consumer, messageId)] = new InboxRecord(requestHash, outcome);
+}
+
+internal sealed class FakeUnitOfWork(
+    InMemoryStore store, FakePaymentRepository payments, FakeOutbox outbox, FakeInbox? inbox = null) : IUnitOfWork
+{
+    /// <summary>Runs just before the commit: lets a test insert a competing write (a race) or fail the save.</summary>
     public Action? BeforeCommit { get; set; }
 
     public int Commits { get; private set; }
 
     public Task SaveChangesAsync(CancellationToken ct)
     {
-        BeforeCommit?.Invoke();
-
-        if (payments.Pending.Any(p => store.Payments.ContainsKey(p.RequestId)))
+        try
         {
-            payments.Pending.Clear();
-            outbox.Pending.Clear();
+            BeforeCommit?.Invoke();
+        }
+        catch
+        {
+            Discard();   // the database failed: the transaction rolls back
+            throw;
+        }
+
+        if (payments.Pending.Any(p => store.Payments.ContainsKey(p.RequestId)) ||
+            (inbox?.Pending.Keys.Any(store.Inbox.ContainsKey) ?? false))
+        {
+            Discard();   // nothing in a failed transaction is kept
             throw new DuplicateRequestException(new InvalidOperationException("unique index violation"));
         }
 
         foreach (var payment in payments.Pending)
             store.Payments[payment.RequestId] = payment;
         store.PublishedEvents.AddRange(outbox.Pending);
+        if (inbox is not null)
+            foreach (var (key, record) in inbox.Pending)
+                store.Inbox[key] = record;
 
-        payments.Pending.Clear();
-        outbox.Pending.Clear();
+        Discard();
         Commits++;
         return Task.CompletedTask;
+    }
+
+    private void Discard()
+    {
+        payments.Pending.Clear();
+        outbox.Pending.Clear();
+        inbox?.Pending.Clear();
     }
 }
 
@@ -82,46 +112,4 @@ internal sealed class TestMeterFactory : IMeterFactory
     }
 
     public void Dispose() => _meters.ForEach(m => m.Dispose());
-}
-
-/// <summary>Idempotency claims in memory, with the same rules as the SQL store.</summary>
-internal sealed class FakeIdempotencyStore(TimeProvider clock) : IIdempotencyStore
-{
-    private sealed record Entry(string Hash, bool Completed, DateTimeOffset LockedUntil, StoredResponse? Response);
-    private readonly Dictionary<(string Scope, string Key), Entry> _keys = new();
-
-    public int Count => _keys.Count;
-    public bool IsCompleted(string scope, string key) => _keys.TryGetValue((scope, key), out var e) && e.Completed;
-
-    public Task<ClaimResult> TryClaimAsync(string scope, string key, string requestHash, CancellationToken ct)
-    {
-        var now = clock.GetUtcNow();
-        if (!_keys.TryGetValue((scope, key), out var e))
-        {
-            _keys[(scope, key)] = new Entry(requestHash, false, now.AddMinutes(2), null);
-            return Task.FromResult(ClaimResult.Claimed);
-        }
-        if (!e.Completed && e.LockedUntil > now) return Task.FromResult(ClaimResult.InProgress);
-        if (e.Hash != requestHash) return Task.FromResult(ClaimResult.Mismatch);
-        if (e.Completed) return Task.FromResult(new ClaimResult(
-            ClaimOutcome.Completed, e.Response));
-        _keys[(scope, key)] = e with { LockedUntil = now.AddMinutes(2) };
-        return Task.FromResult(ClaimResult.Claimed);
-    }
-
-    public Task CompleteAsync(string scope, string key, StoredResponse response, CancellationToken ct)
-    {
-        _keys[(scope, key)] = _keys[(scope, key)] with { Completed = true, Response = response };
-        return Task.CompletedTask;
-    }
-
-    public Task ReleaseAsync(string scope, string key, CancellationToken ct)
-    {
-        if (_keys.TryGetValue((scope, key), out var e) && !e.Completed) _keys.Remove((scope, key));
-        return Task.CompletedTask;
-    }
-
-    /// <summary>Pretend another delivery holds the key right now.</summary>
-    public void HoldByAnotherDelivery(string scope, string key, string requestHash) =>
-        _keys[(scope, key)] = new Entry(requestHash, false, clock.GetUtcNow().AddMinutes(2), null);
 }

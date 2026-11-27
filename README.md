@@ -6,6 +6,8 @@ The sample project for the [FullStack Engineering Course](https://www.immortalbr
 
 A .NET 10 microservice that processes payments **exactly once per request**. It started as a single `PaymentProcessor` class. This README explains what was wrong with that class, and how this service fixes each problem.
 
+The design is written down in [`docs/`](docs/README.md): the [RFC](docs/rfc/0001-payment-service.md), [C4 diagrams](docs/architecture/c4.md), [threat model](docs/architecture/threat-model.md) and [17 ADRs](docs/adr/README.md).
+
 ## What changed, and why
 
 | Problem in the original class | What this service does |
@@ -86,7 +88,7 @@ The same `ProcessPaymentHandler` runs behind both:
 |---|---|---|
 | For | Callers who wait for the answer, such as a checkout screen | Callers who don't: batch jobs, saga orchestrators, bursty producers |
 | Request ID | The `Idempotency-Key` header | The Service Bus `MessageId` |
-| Duplicates | The idempotency filter (claim first, replay the response); the unique index as the final guard | The same idempotency store (claim the `MessageId` first, remember the outcome); Service Bus duplicate detection; the unique index as the final guard |
+| Duplicates | The idempotency filter (claim first, replay the response); the unique index as the final guard | An inbox row for the `MessageId`, saved in the same transaction as the work; Service Bus duplicate detection; the unique index as the final guard |
 | Success | `201 Created` with the payment | A `PaymentProcessed` event on the `payments` topic |
 | Business rejection | `400` or `422` Problem Details | A `PaymentRejected` event on the `payments` topic, with a reason |
 | Unexpected error | `500`; the client retries with the same key | The message is abandoned and retried; after 10 deliveries it moves to the dead-letter queue |
@@ -104,7 +106,27 @@ await sender.SendMessageAsync(new ServiceBusMessage(BinaryData.FromObjectAsJson(
 
 Turn the queue on with `PaymentCommands:Enabled = true` (it needs Service Bus). Commands go to a **queue**, not a topic: a topic is for events that many subscribers may read, while a command must be handled exactly once.
 
-Both entry points use the same `IIdempotencyStore`. The queue handler claims the `MessageId` before any work and records the outcome, so a redelivered command, processed or rejected, is skipped and publishes nothing twice. If another delivery of the same command is still running, the message is left unsettled and Service Bus delivers it again after its lock expires.
+The queue handler uses an **inbox** (`InboxMessages`: one row per message it has handled), not the HTTP claim-first store. The inbox row is added to the same `SaveChanges` as the payment or the `PaymentRejected` event, so the work and the "handled" record commit together, or not at all:
+
+| | Claim first (HTTP) | Inbox (queue) |
+|---|---|---|
+| Transactions | Three: claim, work, done | One: the work and the inbox row together |
+| A crash between the work and "done" | A redelivery can publish a second rejection | Cannot happen |
+| Two copies at once | The second gets 409 | Both run; the second rolls back on the inbox key `(Consumer, MessageId)` |
+| Why this path uses it | A retry needs a 409 or the stored response | Nobody waits for a response |
+
+A redelivered message, processed or rejected, is skipped and publishes nothing twice. A `MessageId` reused for a different command is dead-lettered with the reason `MessageIdReused`, with no event: a `PaymentRejected` with that ID would tell subscribers that the original payment failed. Old inbox rows can be deleted once they are older than the redelivery window (the `HandledAt` index is there for that job).
+
+The queue adapter lives in `Payments.Api/Messaging`, next to the endpoints, not in Infrastructure. A queue listener is an inbound adapter (code that brings outside input into the app), just like an endpoint. Stopping duplicates and turning errors into a reply are edge jobs, so each entry point does them its own way:
+
+| Job | HTTP | Queue |
+|---|---|---|
+| Receive | Endpoint | `PaymentCommandConsumer` |
+| Idempotency | `IdempotencyFilter`: claim first | `ProcessPaymentMessageHandler`: inbox row with the work |
+| Errors become a reply | `ApiExceptionHandler`: Problem Details | `ProcessPaymentMessageHandler`: a `PaymentRejected` event |
+| Business logic | `ProcessPaymentHandler` (Application) | `ProcessPaymentHandler` (Application) |
+
+Both run in the same container. If the queue load ever needs to scale apart from the HTTP load, move `Messaging/` into its own worker project and scale it on queue length.
 
 ## Webhooks for external partners
 
@@ -151,17 +173,21 @@ The workflows sign in to Azure with OIDC (workload identity federation), so no A
 ```
 src/
   Payments.Domain/          Payment, AccountType, IFeePolicy, PercentageFeePolicy, exceptions
-  Payments.Application/     ProcessPaymentHandler, GetPaymentHandler, validator, request hasher, IIdempotencyStore,
+  Payments.Application/     ProcessPaymentHandler, GetPaymentHandler, validator, request hasher, IIdempotencyStore, IInbox,
                             FeeCalculator, PaymentsMetrics, interfaces
-  Payments.Infrastructure/  PaymentsDbContext, repository, idempotency store and table, outbox, unit of work, OutboxProcessor,
+  Payments.Infrastructure/  PaymentsDbContext, repository, idempotency store and table, inbox, outbox, unit of work, OutboxProcessor,
                             Service Bus publisher, customer profile sources and cache
   Payments.Api/             Program.cs, endpoints, exception handler, auth policies,
                             Idempotency/: the endpoint filter and .WithIdempotency()
+                            Messaging/: the queue adapter (PaymentCommandConsumer, ProcessPaymentMessageHandler)
 tests/
   Payments.UnitTests/         Domain and handler tests with in-memory fakes (no database)
   Payments.IntegrationTests/  Real API + real SQL Server in Docker (Testcontainers)
 infra/                        Terraform for Azure
 .github/workflows/            CI, infrastructure and deployment pipelines
+docs/                         RFC, C4 diagrams, threat model and ADRs
+.claude/agents/               Developer and reviewer agents for Claude Code
+.github/agents/               The same agents for GitHub Copilot
 ```
 
 ## Run it locally
@@ -261,6 +287,25 @@ app.MapPut("/profiles/{id}", UpdateProfileAsync).WithIdempotency(o => o.RequireK
 The request hash covers the endpoint's bound arguments (route values, query, body), not services, the cancellation token or the key header itself. The filter stores and replays responses under 500; exceptions and 5xx responses release the key, so the client can retry.
 
 To share the filter with other services later, move these pieces into two packages: one for the filter (ASP.NET Core) and one for the EF Core store.
+
+## AI agents: build and review with this design
+
+The repository ships two agents, for both Claude Code and GitHub Copilot. Both tools get the same instructions.
+
+| Agent | What it does | Claude Code | GitHub Copilot |
+|---|---|---|---|
+| `dotnet-azure-developer` | Turns plain requirements in any domain into an RFC, C4 diagrams, a threat model and ADRs, then layered code, tests and infrastructure | `.claude/agents/dotnet-azure-developer.md` | `.github/agents/dotnet-azure-developer.agent.md` |
+| `dotnet-azure-reviewer` | Checks the change against the RFC, the ADRs and an enterprise checklist; runs the build and tests; reports findings without editing | `.claude/agents/dotnet-azure-reviewer.md` | `.github/agents/dotnet-azure-reviewer.agent.md` |
+
+**Claude Code:** ask, for example, "Use the dotnet-azure-developer agent to add refunds: a customer can refund a payment within 30 days", then "Use the dotnet-azure-reviewer agent to review the change". Run `/agents` to see them.
+
+**GitHub Copilot (VS Code):** pick the agent from the agents list in Copilot Chat. When the developer finishes, select **Review the changes** to hand over to the reviewer; the reviewer offers **Fix the findings** to hand back.
+
+**Any repository, any domain.** The agent files are generic: nothing in them is about payments or this repository. Each agent first reads the repository it is in (README, `docs/`, the solution layout, an existing feature) and follows its conventions. Where the repository has none, it uses the .NET and Azure defaults written in the agent file. To use them elsewhere, copy `.claude/agents/` and `.github/agents/`. Copying [`docs/templates/`](docs/templates/) too gives them a starting RFC, ADR and review format.
+
+In this repository, the agents also find [`docs/playbook/recipes.md`](docs/playbook/recipes.md), which lists the files to copy for common changes here.
+
+The reviewer has a separate context, and no edit tools in Claude Code, so it checks the work instead of defending it. Both files use `model: inherit` in Claude Code, so they run on whichever model you choose.
 
 ## Possible next steps
 

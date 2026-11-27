@@ -30,7 +30,6 @@ public static class DependencyInjection
         services.AddSingleton<PaymentsMetrics>();
         services.AddScoped<ProcessPaymentHandler>();
         services.AddScoped<GetPaymentHandler>();
-        services.AddScoped<ProcessPaymentMessageHandler>();   // the queue entry point
 
         return services;
     }
