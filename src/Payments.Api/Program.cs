@@ -93,6 +93,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapPaymentEndpoints();
+app.MapWebhookEndpoints();
 
 // Liveness: is the process running? Readiness: can it serve traffic (database reachable)?
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false });

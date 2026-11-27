@@ -20,7 +20,7 @@ internal sealed class DevelopmentAuthHandler(
         var identity = new ClaimsIdentity(
         [
             new Claim("sub", "local-developer"),
-            new Claim("scp", $"{AuthPolicies.WriteScope} {AuthPolicies.ReadScope}")
+            new Claim("scp", $"{AuthPolicies.WriteScope} {AuthPolicies.ReadScope} {AuthPolicies.WebhooksScope}")
         ], SchemeName);
 
         return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName)));

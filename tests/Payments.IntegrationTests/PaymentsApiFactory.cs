@@ -54,7 +54,7 @@ internal sealed class TestAuthHandler(
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
-        var identity = new ClaimsIdentity([new Claim("sub", "test"), new Claim("scp", "Payments.Write Payments.Read")], SchemeName);
+        var identity = new ClaimsIdentity([new Claim("sub", "test"), new Claim("scp", "Payments.Write Payments.Read Webhooks.Manage")], SchemeName);
         return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName)));
     }
 }

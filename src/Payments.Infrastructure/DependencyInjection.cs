@@ -7,10 +7,13 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Payments.Application.Abstractions;
 using Payments.Application.Customers;
+using Payments.Application.Idempotency;
+using Payments.Application.Webhooks;
 using Payments.Infrastructure.Customers;
 using Payments.Infrastructure.Messaging;
 using Payments.Infrastructure.Outbox;
 using Payments.Infrastructure.Persistence;
+using Payments.Infrastructure.Webhooks;
 
 namespace Payments.Infrastructure;
 
@@ -24,6 +27,7 @@ public static class DependencyInjection
         AddCaching(services, configuration);
         AddCustomerProfiles(services, configuration);
         AddMessaging(services, configuration);
+        AddWebhooks(services, configuration);
 
         return services;
     }
@@ -40,6 +44,14 @@ public static class DependencyInjection
         services.AddScoped<IPaymentRepository, EfPaymentRepository>();
         services.AddScoped<IOutbox, EfOutbox>();
         services.AddScoped<IUnitOfWork, EfUnitOfWork>();
+
+        // Idempotency: the API's .WithIdempotency() filter uses this store
+        services.AddScoped<IIdempotencyStore, EfIdempotencyStore>();
+        services.AddOptions<IdempotencyOptions>()
+            .Bind(configuration.GetSection(IdempotencyOptions.SectionName))
+            .Validate(o => o.ProcessingTimeout > TimeSpan.Zero, "Idempotency:ProcessingTimeout must be positive.")
+            .Validate(o => o.MaxKeyLength is > 0 and <= 200, "Idempotency:MaxKeyLength must be between 1 and 200.")
+            .ValidateOnStart();
     }
 
     private static void AddCaching(IServiceCollection services, IConfiguration configuration)
@@ -87,6 +99,38 @@ public static class DependencyInjection
         services.AddScoped<ICustomerProfileProvider, CachedCustomerProfileProvider>();
     }
 
+    private static void AddWebhooks(IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddScoped<IWebhookStore, EfWebhookStore>();
+        services.AddScoped<WebhookSender>();
+
+        // A dedicated client: SSRF-safe connections, no redirects, a short timeout, and no automatic retries,
+        // because the delivery processor owns the retry schedule.
+        services.AddHttpClient(WebhookSender.ClientName, (sp, client) =>
+                client.Timeout = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<WebhookOptions>>().Value.Timeout)
+            .ConfigurePrimaryHttpMessageHandler(sp =>
+                SafeWebhookHandler.Create(sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<WebhookOptions>>().Value));
+
+        if (!configuration.GetValue(WebhookOptions.SectionName + ":Enabled", defaultValue: false))
+            return;
+
+        services.AddHostedService<WebhookDeliveryProcessor>();
+
+        // With Service Bus, webhooks read the events from their own topic subscription.
+        // Without it (local runs), LoggingEventPublisher hands events to the fan-out directly.
+        var serviceBus = configuration.GetSection(ServiceBusOptions.SectionName).Get<ServiceBusOptions>() ?? new ServiceBusOptions();
+        if (serviceBus.IsConfigured)
+        {
+            var subscription = configuration[WebhookOptions.SectionName + ":TopicSubscription"] ?? "webhooks";
+            services.AddHostedService(sp => new WebhookFanOutConsumer(
+                sp.GetRequiredService<ServiceBusClient>(),
+                sp.GetRequiredService<IServiceScopeFactory>(),
+                sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<WebhookFanOutConsumer>>(),
+                serviceBus.TopicName,
+                subscription));
+        }
+    }
+
     private static void AddMessaging(IServiceCollection services, IConfiguration configuration)
     {
         var serviceBus = configuration.GetSection(ServiceBusOptions.SectionName).Get<ServiceBusOptions>() ?? new ServiceBusOptions();
@@ -103,6 +147,16 @@ public static class DependencyInjection
         {
             services.AddSingleton<IEventPublisher, LoggingEventPublisher>();
         }
+
+        // The second entry point: payment commands from a queue, handled by the same logic as the API
+        services.AddOptions<PaymentCommandOptions>()
+            .Bind(configuration.GetSection(PaymentCommandOptions.SectionName))
+            .Validate(o => !o.Enabled || serviceBus.IsConfigured, "PaymentCommands:Enabled needs ServiceBus to be configured.")
+            .Validate(o => o.MaxConcurrentCalls is > 0 and <= 100, "PaymentCommands:MaxConcurrentCalls must be between 1 and 100.")
+            .ValidateOnStart();
+
+        if (serviceBus.IsConfigured && configuration.GetValue(PaymentCommandOptions.SectionName + ":Enabled", defaultValue: false))
+            services.AddHostedService<PaymentCommandConsumer>();
 
         services.AddOptions<OutboxOptions>()
             .Bind(configuration.GetSection(OutboxOptions.SectionName))

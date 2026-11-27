@@ -1,6 +1,6 @@
 @host = http://localhost:5080
 
-### Create a payment (run twice: the second call returns 200 with the same body)
+### Create a payment (run twice: the second call replays the same 201 response, with Idempotent-Replayed: true)
 POST {{host}}/payments
 Content-Type: application/json
 Idempotency-Key: 7f1c2a9e-0d4b-4a51-9d1e-3b6f0c8a1234
@@ -11,7 +11,7 @@ Idempotency-Key: 7f1c2a9e-0d4b-4a51-9d1e-3b6f0c8a1234
   "currency": "INR"
 }
 
-### Same key, different body: 409 Conflict
+### Same key, different body: 422 Unprocessable Entity (from the idempotency filter)
 POST {{host}}/payments
 Content-Type: application/json
 Idempotency-Key: 7f1c2a9e-0d4b-4a51-9d1e-3b6f0c8a1234

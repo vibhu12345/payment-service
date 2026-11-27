@@ -13,10 +13,10 @@ A .NET 10 microservice that processes payments **exactly once per request**. It 
 | A static `Dictionary` and `List` are shared by every request, with no locking, so concurrent requests can corrupt them | No shared mutable state. Each request gets its own scoped services, and the state lives in SQL Server |
 | `ProcessedRequests` grows forever (a memory leak), and `List.Contains` gets slower with every payment | Duplicates are found with a database lookup on a unique index, so the lookup stays fast and memory stays flat |
 | Duplicates are only detected inside one process, so a second server or a restart processes the same payment again | A **unique index on `RequestId`** rejects the duplicate in the database, across every server and restart |
-| Two requests with the same ID can both pass the `Contains` check (a check-then-act race) | If two requests race, the database accepts one insert and rejects the other. The loser returns the winner's result |
-| The request is marked as processed **before** the work succeeds, so a failed payment can never be retried | The request is only recorded when the payment is saved. A rejected or failed request can be retried with the same key |
-| A duplicate returns `0`, which looks like a valid fee | A duplicate returns the **stored result** with `200 OK`. The first call returns `201 Created` |
-| The same key reused with a different amount is silently treated as a duplicate | The request body is hashed. Same key + different body returns `409 Conflict` |
+| Two requests with the same ID can both pass the `Contains` check (a check-then-act race) | An **idempotency endpoint filter** claims the key first: an `IdempotencyKeys` row is inserted before the endpoint runs. A parallel request finds the claim and gets `409 Conflict` with `Retry-After`; its retry gets the stored response |
+| The request is marked as processed **before** the work succeeds, so a failed payment can never be retried | The key is marked "completed", with the response, only after the endpoint succeeds. A rejected or failed request releases its claim, so it can be retried with the same key |
+| A duplicate returns `0`, which looks like a valid fee | A retry gets the **first response replayed**: the same status (`201`), `Location` and body, plus an `Idempotent-Replayed: true` header |
+| The same key reused with a different amount is silently treated as a duplicate | The request body is hashed. Same key + different body returns `422 Unprocessable Entity` |
 | `SavePayment` and `PublishPaymentEvent` are separate writes (a dual write): a crash between them loses or invents an event | **Transactional outbox**: the payment and its event are saved in one transaction, and a background processor publishes the event to Azure Service Bus |
 | Customer limits are cached forever, so a changed limit is never seen | `HybridCache` (in memory, plus Redis when configured) with a 5-minute expiry |
 | The account type comes from the caller, so anyone can claim `"PREMIUM"` and pay a lower fee | The account type is read from the customer's profile, never from the request |
@@ -45,16 +45,24 @@ Payments.Domain         Payment entity, AccountType, fee policies, business exce
 
 ```
 Client ──POST /payments (Idempotency-Key: abc)──► API
-  1. Validate the request                                   → 400 if invalid
-  2. Payment with RequestId "abc" already in the database?
-       yes, same body      → 200 with the stored result
-       yes, different body → 409
-  3. Load the customer profile (cache → Customer service)   → 422 if unknown
-  4. Amount over the customer's limit?                      → 422
-  5. Fee = policy for the customer's account type
-  6. One transaction: INSERT Payment + INSERT OutboxMessage
-       unique index violation (a parallel request won) → 200 with the winner's result
-  7. → 201 Created
+
+Idempotency filter (Payments.Api/Idempotency, added with .WithIdempotency())
+  1. No Idempotency-Key header                              → 400
+  2. Claim "POST /payments/|<caller>" + "abc": INSERT IdempotencyKeys (Processing), committed at once
+       still processing              → 409 + Retry-After: 1
+       completed, same request       → replay the stored response (201, same body, Idempotent-Replayed: true)
+       different request             → 422
+       processing past its timeout (the earlier request crashed) → take it over
+  3. Run the endpoint, capture its response
+  4. Status < 500 → store the response, mark completed.  Exception or 5xx → release the key
+
+ProcessPaymentHandler
+  5. Validate the request                                   → 400 if invalid
+  6. Load the customer profile (cache → Customer service)   → 422 if unknown
+  7. Amount over the customer's limit?                      → 422
+  8. Fee = policy for the customer's account type
+  9. One transaction: INSERT Payment + INSERT OutboxMessage → 201 Created
+  Final guard: a unique index on Payments.RequestId. If it ever fires, the stored payment is returned.
 
 OutboxProcessor (background, every 2 s)
   claim a batch of unpublished messages (UPDLOCK, READPAST) → send to Service Bus → mark as published
@@ -62,11 +70,72 @@ OutboxProcessor (background, every 2 s)
 
 ### Why each choice
 
-- **Idempotency in the database, not in memory.** It survives restarts and works across any number of servers. The unique index is the final guard against races.
+- **Idempotency as an endpoint filter, split across the layers.** Any endpoint in this service opts in with `.WithIdempotency()`. The filter is HTTP, so it lives in Api; it uses the `IIdempotencyStore` port from Application; the EF Core store and the `IdempotencyKeys` table live in Infrastructure. The filter knows nothing about payments. The filter claims the key in the database before the endpoint runs, so a parallel request on any server gets 409 instead of a second execution. Keys are scoped by endpoint and caller, so two clients that pick the same key never collide. A claim has a timeout (`Idempotency:ProcessingTimeout`, 2 minutes), so a crashed request does not block its key forever.
+- **A unique index on each resource as the final guard.** The filter stores the response just after the endpoint's own transaction commits. If the process dies in that gap, the claim expires and a retry runs the endpoint again; the unique index on `Payments.RequestId` then stops a second payment, and the handler returns the first one.
+- **Status codes follow the IETF Idempotency-Key draft:** 409 for a request still in progress, 422 for a key reused with a different body.
 - **Outbox instead of publishing directly.** Saving and publishing can't be one transaction across SQL Server and Service Bus. The outbox makes them one transaction in SQL Server, and publishes afterwards. Delivery is at least once, so every message has a stable `MessageId` that consumers use to drop repeats.
 - **Outbox processor with `UPDLOCK, READPAST`.** Several instances can run at once without publishing the same message twice in parallel.
 - **Typed `HttpClient` with the standard resilience handler** for the Customer service: timeouts, retries with backoff, and a circuit breaker.
 - **`TimeProvider` instead of `DateTime.UtcNow`**, so tests control time.
+
+## Two entry points: HTTP and a command queue
+
+The same `ProcessPaymentHandler` runs behind both:
+
+| | HTTP API (`POST /payments`) | Command queue (`payment-commands`) |
+|---|---|---|
+| For | Callers who wait for the answer, such as a checkout screen | Callers who don't: batch jobs, saga orchestrators, bursty producers |
+| Request ID | The `Idempotency-Key` header | The Service Bus `MessageId` |
+| Duplicates | The idempotency filter (claim first, replay the response); the unique index as the final guard | The same idempotency store (claim the `MessageId` first, remember the outcome); Service Bus duplicate detection; the unique index as the final guard |
+| Success | `201 Created` with the payment | A `PaymentProcessed` event on the `payments` topic |
+| Business rejection | `400` or `422` Problem Details | A `PaymentRejected` event on the `payments` topic, with a reason |
+| Unexpected error | `500`; the client retries with the same key | The message is abandoned and retried; after 10 deliveries it moves to the dead-letter queue |
+
+Send a command:
+
+```csharp
+await sender.SendMessageAsync(new ServiceBusMessage(BinaryData.FromObjectAsJson(
+    new { customerId = "C-1001", amount = 1500.00m, currency = "INR" }))
+{
+    MessageId = requestId,   // the request ID: reuse it on every retry
+    ContentType = "application/json"
+});
+```
+
+Turn the queue on with `PaymentCommands:Enabled = true` (it needs Service Bus). Commands go to a **queue**, not a topic: a topic is for events that many subscribers may read, while a command must be handled exactly once.
+
+Both entry points use the same `IIdempotencyStore`. The queue handler claims the `MessageId` before any work and records the outcome, so a redelivered command, processed or rejected, is skipped and publishes nothing twice. If another delivery of the same command is still running, the message is left unsettled and Service Bus delivers it again after its lock expires.
+
+## Webhooks for external partners
+
+Partners that can't join our Service Bus get results by webhook. They **register an endpoint in advance**; a payment request never carries a callback URL.
+
+```
+payments topic ──► "webhooks" subscription ──► WebhookFanOutConsumer ──► WebhookDeliveries table
+                                                 (one row per partner that wants the event type)
+WebhookDeliveryProcessor (background) ──► signed POST to the partner ──► 2xx: Succeeded
+                                                                        else: retry later, then Failed
+```
+
+| Why a dispatcher instead of a callback URL per request | |
+|---|---|
+| No SSRF from request data | URLs are checked once, at registration (https only, no private or internal addresses), and every address is checked again just before connecting. Redirects are not followed |
+| Partners can trust the call | Every request is signed as in the [Standard Webhooks](https://www.standardwebhooks.com) spec: `webhook-id`, `webhook-timestamp` and `webhook-signature` (HMAC-SHA256) headers |
+| Nothing is lost while a partner is down | Deliveries are stored and retried with growing delays (5 s, 5 min, 30 min, 2 h, 5 h, 10 h, 10 h); after the last attempt they are marked `Failed` and can be replayed |
+| Duplicates are harmless | Each event is queued once per subscription (unique index), and `webhook-id` stays the same on every retry, so receivers can drop repeats |
+| It reuses what already exists | It is one more consumer of the events on the payments topic; payment code knows nothing about webhooks |
+
+Manage subscriptions (needs the `Webhooks.Manage` scope or role):
+
+| Endpoint | Does |
+|---|---|
+| `POST /webhooks/subscriptions` | Register `{ name, url, eventTypes }`. Returns the signing secret **once** |
+| `GET /webhooks/subscriptions` | List subscriptions (without secrets) |
+| `DELETE /webhooks/subscriptions/{id}` | Deactivate |
+| `GET /webhooks/subscriptions/{id}/deliveries?status=Failed` | See recent deliveries and errors |
+| `POST /webhooks/deliveries/{id}/replay` | Send a delivery again |
+
+Turn it on with `Webhooks:Enabled = true`. Without Service Bus (local runs), events go to the fan-out directly, so you can try webhooks with a local receiver by also setting `AllowHttp` and `AllowPrivateNetworks` (never in production).
 
 ## Infrastructure and pipelines
 
@@ -82,11 +151,12 @@ The workflows sign in to Azure with OIDC (workload identity federation), so no A
 ```
 src/
   Payments.Domain/          Payment, AccountType, IFeePolicy, PercentageFeePolicy, exceptions
-  Payments.Application/     ProcessPaymentHandler, GetPaymentHandler, validator, request hasher,
+  Payments.Application/     ProcessPaymentHandler, GetPaymentHandler, validator, request hasher, IIdempotencyStore,
                             FeeCalculator, PaymentsMetrics, interfaces
-  Payments.Infrastructure/  PaymentsDbContext, repository, outbox, unit of work, OutboxProcessor,
+  Payments.Infrastructure/  PaymentsDbContext, repository, idempotency store and table, outbox, unit of work, OutboxProcessor,
                             Service Bus publisher, customer profile sources and cache
-  Payments.Api/             Program.cs, endpoints, exception handler, auth policies
+  Payments.Api/             Program.cs, endpoints, exception handler, auth policies,
+                            Idempotency/: the endpoint filter and .WithIdempotency()
 tests/
   Payments.UnitTests/         Domain and handler tests with in-memory fakes (no database)
   Payments.IntegrationTests/  Real API + real SQL Server in Docker (Testcontainers)
@@ -128,7 +198,7 @@ curl -i -X POST http://localhost:5080/payments \
   -d '{"customerId":"C-1001","amount":1500.00,"currency":"INR"}'
 ```
 
-Run it twice: the first call returns `201`, the second `200` with the same body.
+Run it twice: both calls return `201` with the same body, and the second has `Idempotent-Replayed: true`. Change the amount but keep the key, and you get `422`.
 
 ## Run the tests
 
@@ -137,7 +207,7 @@ dotnet test tests/Payments.UnitTests
 dotnet test tests/Payments.IntegrationTests   # needs Docker running
 ```
 
-The integration tests include a concurrency test: 10 parallel requests with the same key must create exactly one payment.
+The integration tests include a concurrency test: 10 parallel requests with the same key must create exactly one payment; the others get 409 or the replayed 201.
 
 ## Configuration
 
@@ -151,6 +221,10 @@ The integration tests include a concurrency test: 10 parallel requests with the 
 | `ServiceBus:FullyQualifiedNamespace` | In Azure: uses managed identity, no secret |
 | `ServiceBus:ConnectionString` | Locally, or for the Service Bus emulator |
 | `ServiceBus:TopicName` | Topic for `PaymentProcessed` events (default `payments`) |
+| `Idempotency:ProcessingTimeout` | How long a claim stays valid before it counts as crashed (default 2 minutes) |
+| `Idempotency:HeaderName`, `MaxKeyLength`, `RetryAfterSeconds` | Header name (default `Idempotency-Key`), maximum key length, and the `Retry-After` value for 409 |
+| `Webhooks:Enabled`, `MaxAttempts`, `Timeout`, `TopicSubscription` | Webhook delivery (off by default). `AllowHttp` and `AllowPrivateNetworks` are for local testing only |
+| `PaymentCommands:Enabled`, `QueueName`, `MaxConcurrentCalls` | The queue entry point (off by default; needs Service Bus) |
 | `Outbox:*` | Poll interval, batch size, lock duration, maximum attempts |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Environment variable: where to send traces and metrics |
 
@@ -168,11 +242,31 @@ Callers need the `Payments.Write` scope (users) or app role (services) to create
 - **Identity.** Run with a managed identity: an Azure SQL login for the database, and the `Azure Service Bus Data Sender` role on the namespace. Keep any remaining secrets in Key Vault.
 - **Customer ownership.** Check that the caller may pay for the `customerId` in the request, for example by comparing it with a claim in the token. How you do this depends on your identity model.
 
+## Using the idempotency filter on more endpoints
+
+```csharp
+// The store and options are registered by AddInfrastructure. Then, on any endpoint that changes state:
+app.MapPost("/refunds", CreateRefundAsync).WithIdempotency();
+app.MapPost("/transfers", CreateTransferAsync).WithIdempotency(o => o.Scope = "transfers");
+// Key optional: lets the caller skip the idempotency check by not sending the header
+app.MapPut("/profiles/{id}", UpdateProfileAsync).WithIdempotency(o => o.RequireKey = false);
+```
+
+| Piece | Layer | Why |
+|---|---|---|
+| `IdempotencyFilter`, `.WithIdempotency()`, `StoredResponseResult` | `Payments.Api/Idempotency` | HTTP: headers, status codes, replayed responses |
+| `IIdempotencyStore`, `IdempotencyOptions` | `Payments.Application/Idempotency` | A port, like `IPaymentRepository`: Api uses it, Infrastructure implements it |
+| `EfIdempotencyStore`, `IdempotencyKey` and its mapping | `Payments.Infrastructure` | Persistence, in the same database as the payments |
+
+The request hash covers the endpoint's bound arguments (route values, query, body), not services, the cancellation token or the key header itself. The filter stores and replays responses under 500; exceptions and 5xx responses release the key, so the client can retry.
+
+To share the filter with other services later, move these pieces into two packages: one for the filter (ASP.NET Core) and one for the EF Core store.
+
 ## Possible next steps
 
 - **Daily or monthly limits.** Today the limit is per transaction. A cumulative limit needs a usage row per customer and day, updated in the same transaction with optimistic concurrency (a row version), so two parallel payments can't both pass.
 - **Rate limiting** per customer or client (`Microsoft.AspNetCore.RateLimiting`).
-- **Clean-up job** to delete published outbox rows after a few days.
+- **Clean-up job** to delete published outbox rows and completed idempotency keys after a few days.
 - **Consumer side.** Services that handle `PaymentProcessed` should keep an inbox table of processed message IDs.
 
 ## Notes

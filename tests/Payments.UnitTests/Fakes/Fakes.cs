@@ -2,6 +2,7 @@ using System.Diagnostics.Metrics;
 using Payments.Application.Abstractions;
 using Payments.Application.Customers;
 using Payments.Application.Exceptions;
+using Payments.Application.Idempotency;
 using Payments.Domain.Payments;
 
 namespace Payments.UnitTests.Fakes;
@@ -81,4 +82,46 @@ internal sealed class TestMeterFactory : IMeterFactory
     }
 
     public void Dispose() => _meters.ForEach(m => m.Dispose());
+}
+
+/// <summary>Idempotency claims in memory, with the same rules as the SQL store.</summary>
+internal sealed class FakeIdempotencyStore(TimeProvider clock) : IIdempotencyStore
+{
+    private sealed record Entry(string Hash, bool Completed, DateTimeOffset LockedUntil, StoredResponse? Response);
+    private readonly Dictionary<(string Scope, string Key), Entry> _keys = new();
+
+    public int Count => _keys.Count;
+    public bool IsCompleted(string scope, string key) => _keys.TryGetValue((scope, key), out var e) && e.Completed;
+
+    public Task<ClaimResult> TryClaimAsync(string scope, string key, string requestHash, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        if (!_keys.TryGetValue((scope, key), out var e))
+        {
+            _keys[(scope, key)] = new Entry(requestHash, false, now.AddMinutes(2), null);
+            return Task.FromResult(ClaimResult.Claimed);
+        }
+        if (!e.Completed && e.LockedUntil > now) return Task.FromResult(ClaimResult.InProgress);
+        if (e.Hash != requestHash) return Task.FromResult(ClaimResult.Mismatch);
+        if (e.Completed) return Task.FromResult(new ClaimResult(
+            ClaimOutcome.Completed, e.Response));
+        _keys[(scope, key)] = e with { LockedUntil = now.AddMinutes(2) };
+        return Task.FromResult(ClaimResult.Claimed);
+    }
+
+    public Task CompleteAsync(string scope, string key, StoredResponse response, CancellationToken ct)
+    {
+        _keys[(scope, key)] = _keys[(scope, key)] with { Completed = true, Response = response };
+        return Task.CompletedTask;
+    }
+
+    public Task ReleaseAsync(string scope, string key, CancellationToken ct)
+    {
+        if (_keys.TryGetValue((scope, key), out var e) && !e.Completed) _keys.Remove((scope, key));
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Pretend another delivery holds the key right now.</summary>
+    public void HoldByAnotherDelivery(string scope, string key, string requestHash) =>
+        _keys[(scope, key)] = new Entry(requestHash, false, clock.GetUtcNow().AddMinutes(2), null);
 }

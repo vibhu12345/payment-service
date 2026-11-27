@@ -18,10 +18,19 @@ public static class DependencyInjection
                 "Every account type needs a fee rate.")
             .ValidateOnStart();   // a bad configuration stops the app at startup, not on the first payment
 
+        services.AddOptions<Webhooks.WebhookOptions>()
+            .Bind(configuration.GetSection(Webhooks.WebhookOptions.SectionName))
+            .Validate(o => o.MaxAttempts is > 0 and <= 20, "Webhooks:MaxAttempts must be between 1 and 20.")
+            .Validate(o => o.Timeout > TimeSpan.Zero && o.Timeout <= TimeSpan.FromSeconds(30), "Webhooks:Timeout must be at most 30 seconds.")
+            .ValidateOnStart();
+        services.AddScoped<Webhooks.WebhookFanOutHandler>();
+        services.AddScoped<Webhooks.WebhookSubscriptionService>();
+
         services.AddSingleton<FeeCalculator>();
         services.AddSingleton<PaymentsMetrics>();
         services.AddScoped<ProcessPaymentHandler>();
         services.AddScoped<GetPaymentHandler>();
+        services.AddScoped<ProcessPaymentMessageHandler>();   // the queue entry point
 
         return services;
     }

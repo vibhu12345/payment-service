@@ -13,6 +13,10 @@ locals {
     ConnectionStrings__Payments         = "Server=tcp:${azurerm_mssql_server.main.fully_qualified_domain_name},1433;Database=${azurerm_mssql_database.payments.name};Authentication=Active Directory Managed Identity;User Id=${azurerm_user_assigned_identity.api.client_id};Encrypt=True"
     ServiceBus__FullyQualifiedNamespace = "${azurerm_servicebus_namespace.main.name}.servicebus.windows.net"
     ServiceBus__TopicName               = azurerm_servicebus_topic.payments.name
+    PaymentCommands__Enabled            = "true"
+    PaymentCommands__QueueName          = azurerm_servicebus_queue.payment_commands.name
+    Webhooks__Enabled                   = "true"
+    Webhooks__TopicSubscription         = azurerm_servicebus_subscription.webhooks.name
     AZURE_CLIENT_ID                     = azurerm_user_assigned_identity.api.client_id   # tells DefaultAzureCredential which identity to use
     Auth__Authority                     = var.auth_authority
     Auth__Audience                      = var.auth_audience

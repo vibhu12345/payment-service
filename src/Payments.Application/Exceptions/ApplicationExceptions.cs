@@ -7,7 +7,10 @@ public sealed class RequestValidationException(IDictionary<string, string[]> err
     public IDictionary<string, string[]> Errors { get; } = errors;
 }
 
-/// <summary>The same idempotency key was sent with a different body. Maps to 409.</summary>
+/// <summary>
+/// The same request ID was saved before with a different body. Maps to 422.
+/// (Normally the idempotency filter answers this first; this covers calls that bypass it.)
+/// </summary>
 public sealed class IdempotencyConflictException(string requestId)
     : Exception($"Request ID '{requestId}' was already used with a different request body.")
 {

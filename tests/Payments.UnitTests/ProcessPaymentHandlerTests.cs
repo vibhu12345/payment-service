@@ -118,10 +118,10 @@ public sealed class ProcessPaymentHandlerTests : IDisposable
         await Assert.ThrowsAsync<CustomerNotFoundException>(() => Pay("req-1", "C-NOBODY", 100m));
 
     [Fact]
-    public async Task When_a_parallel_request_wins_the_race_its_result_is_returned()
+    public async Task If_the_unique_index_still_fires_the_stored_payment_is_returned()
     {
-        // Simulate another server saving the same request (same body, so the same hash)
-        // between our "already processed?" check and our insert.
+        // Final guard. Simulate a payment with the same ID being saved just before our commit,
+        // for example by a request that took over an expired idempotency claim.
         var hash = RequestHasher.Compute(new ProcessPaymentCommand("req-1", "C-PREMIUM", 1000m, "INR"));
         var competitor = Payment.Create("req-1", hash, "C-PREMIUM", AccountType.Premium, 1000m, "INR", 10m, _clock.GetUtcNow());
         _unitOfWork.BeforeCommit = () =>

@@ -12,10 +12,11 @@ internal static class RequestHasher
 {
     public static string Compute(ProcessPaymentCommand command)
     {
+        // Null-safe: the queue path hashes a command before it is validated
         var canonical = string.Join('|',
-            command.CustomerId.Trim(),
+            command.CustomerId?.Trim() ?? "",
             command.Amount.ToString("0.00", CultureInfo.InvariantCulture),
-            command.Currency.Trim().ToUpperInvariant());
+            command.Currency?.Trim().ToUpperInvariant() ?? "");
 
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
     }

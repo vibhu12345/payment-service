@@ -10,13 +10,10 @@ using Payments.Domain.Payments;
 namespace Payments.Application.Payments;
 
 /// <summary>
-/// Processes a payment exactly once per request ID.
-/// <list type="number">
-/// <item>Return the stored result if this request ID was already processed.</item>
-/// <item>Check the customer's limit and work out the fee.</item>
-/// <item>Save the payment and its event in one transaction (outbox).</item>
-/// <item>If a parallel request with the same ID won the race, return its result.</item>
-/// </list>
+/// Processes one payment: check the limit, work out the fee, and save the payment with its event.
+/// Retries and parallel requests are handled before this runs, by the reusable idempotency filter
+/// on the endpoint (<c>.WithIdempotency()</c>). The unique index on Payments.RequestId is the final
+/// guard: if a second payment with the same ID is ever saved, this returns the first one.
 /// </summary>
 public sealed class ProcessPaymentHandler(
     IPaymentRepository payments,
@@ -36,12 +33,7 @@ public sealed class ProcessPaymentHandler(
         ProcessPaymentValidator.ThrowIfInvalid(command);
         var requestHash = RequestHasher.Compute(command);
 
-        // 1. Already processed? Return the original result (never 0, never a second charge).
-        var existing = await payments.GetByRequestIdAsync(command.RequestId, ct);
-        if (existing is not null)
-            return Replay(existing, requestHash);
-
-        // 2. Business rules. The account type comes from the customer profile, not the request.
+        // 1. Business rules. The account type comes from the customer profile, never from the request.
         var customer = await customers.GetAsync(command.CustomerId, ct);
         if (customer is null)
         {
@@ -63,7 +55,7 @@ public sealed class ProcessPaymentHandler(
             command.RequestId, requestHash, command.CustomerId, customer.AccountType,
             command.Amount, command.Currency, fee, clock.GetUtcNow());
 
-        // 3. The payment and its event are saved together, or not at all.
+        // 2. The payment and its event are saved together, or not at all (outbox).
         payments.Add(payment);
         outbox.Enqueue(PaymentProcessed.From(payment));
 
@@ -73,11 +65,10 @@ public sealed class ProcessPaymentHandler(
         }
         catch (DuplicateRequestException)
         {
-            // 4. Another request with the same ID was saved between our check and our insert.
-            //    The unique index stopped the duplicate; answer with the winner's result.
-            var winner = await payments.GetByRequestIdAsync(command.RequestId, ct)
+            // 3. Final guard: a payment with this request ID already exists. Return it.
+            var existing = await payments.GetByRequestIdAsync(command.RequestId, ct)
                 ?? throw new InvalidOperationException($"Duplicate reported for {command.RequestId}, but no payment was found.");
-            return Replay(winner, requestHash);
+            return Replay(existing, requestHash);
         }
 
         metrics.Processed(payment.Currency, payment.Amount);
@@ -91,12 +82,11 @@ public sealed class ProcessPaymentHandler(
     {
         if (!string.Equals(existing.RequestHash, requestHash, StringComparison.Ordinal))
         {
-            metrics.Rejected("idempotency_conflict");
+            metrics.Rejected("idempotency_mismatch");
             throw new IdempotencyConflictException(existing.RequestId);
         }
 
         metrics.Replayed();
-        logger.LogInformation("Request {RequestId} already processed; returning the stored result", existing.RequestId);
         return PaymentResult.From(existing, isReplay: true);
     }
 }

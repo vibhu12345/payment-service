@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Payments.Api.Auth;
 using Payments.Api.Contracts;
+using Payments.Api.Idempotency;
 using Payments.Application.Payments;
 
 namespace Payments.Api.Endpoints;
@@ -16,6 +17,7 @@ public static class PaymentEndpoints
 
         group.MapPost("/", CreatePaymentAsync)
             .RequireAuthorization(AuthPolicies.PaymentsWrite)
+            .WithIdempotency()   // retries with the same Idempotency-Key get the first response
             .WithName("CreatePayment")
             .WithSummary("Process a payment exactly once per Idempotency-Key")
             .ProducesValidationProblem()
@@ -30,7 +32,8 @@ public static class PaymentEndpoints
         return app;
     }
 
-    // 201 for a new payment; 200 with the same body when the request is a retry of one already processed.
+    // 201 for a new payment. The idempotency filter around it replays that response for retries,
+    // answers 409 while a request with the same key is running, and 422 for the same key with a different body.
     private static async Task<Results<Created<PaymentResponse>, Ok<PaymentResponse>>> CreatePaymentAsync(
         [FromHeader(Name = IdempotencyHeader)] string? idempotencyKey,
         CreatePaymentRequest body,

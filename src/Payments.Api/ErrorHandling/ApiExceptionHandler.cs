@@ -20,7 +20,7 @@ internal sealed class ApiExceptionHandler(IProblemDetailsService problemDetails)
                 Status = StatusCodes.Status400BadRequest,
                 Title = "The request is not valid."
             },
-            IdempotencyConflictException e => Problem(StatusCodes.Status409Conflict,
+            IdempotencyConflictException e => Problem(StatusCodes.Status422UnprocessableEntity,
                 "Idempotency key reused with a different request.", e.Message),
             LimitExceededException e => Problem(StatusCodes.Status422UnprocessableEntity,
                 "Payment limit exceeded.", e.Message, ("limit", e.Limit)),
