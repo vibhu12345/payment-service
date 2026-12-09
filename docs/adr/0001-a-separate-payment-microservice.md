@@ -17,7 +17,7 @@ I make payments a separate service (a microservice: a small service that owns on
 
 ## Consequences
 
-- Calls between services go over the network: slower, and they can fail. That is why I make [ADR 11: caching](0011-cache-customer-profiles-with-hybridcache.md) and [ADR 12: resilience](0012-resilience-on-every-outgoing-call.md).
+- Calls between services go over the network: slower, and they can fail. That is why I make [ADR 11: caching](0011-cache-customer-profiles-with-fusioncache-behind-hybridcache.md) and [ADR 12: resilience](0012-resilience-on-every-outgoing-call.md).
 - No transaction can span two services. Other services see payments a moment later (eventual consistency), through events.
 - More to run: its own pipeline, database, monitoring and on-call.
 - For a small team or an early product, a modular monolith (one deployable app with strict internal modules) is often the better first step. If I keep the modules clean, I can split payments out later.

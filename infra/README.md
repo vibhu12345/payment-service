@@ -55,4 +55,4 @@ Shared resources (the network, a shared Container Apps environment, DNS, the Ter
 
 - `prevent_destroy` protects the database. To delete a dev environment completely, remove that line first.
 - In production, apply EF Core migrations from the pipeline instead of `ensure_database_created`, and use a private endpoint for SQL instead of the "allow Azure services" firewall rule.
-- Redis is not created. The API works with HybridCache's in-memory level alone; add Azure Managed Redis when several replicas should share the cache.
+- Redis is not created. The API works with the cache's in-memory level alone; add Azure Managed Redis when several replicas should share the cache. Redis also carries the FusionCache backplane, so a removed entry is dropped from every replica's memory.

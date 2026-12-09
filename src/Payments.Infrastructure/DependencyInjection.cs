@@ -1,7 +1,6 @@
 using Azure.Identity;
 using Azure.Messaging.ServiceBus;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -14,6 +13,9 @@ using Payments.Infrastructure.Messaging;
 using Payments.Infrastructure.Outbox;
 using Payments.Infrastructure.Persistence;
 using Payments.Infrastructure.Webhooks;
+using ZiggyCreatures.Caching.Fusion;
+using ZiggyCreatures.Caching.Fusion.Backplane.StackExchangeRedis;
+using ZiggyCreatures.Caching.Fusion.Serialization.SystemTextJson;
 
 namespace Payments.Infrastructure;
 
@@ -57,7 +59,29 @@ public static class DependencyInjection
 
     private static void AddCaching(IServiceCollection services, IConfiguration configuration)
     {
-        // Redis becomes the shared second level (L2) of HybridCache when configured.
+        // FusionCache is the implementation behind Microsoft's HybridCache interface: code depends on HybridCache,
+        // and FusionCache adds fail-safe, timeouts, eager refresh and a backplane. See docs/adr/0011.
+        var fusion = services.AddFusionCache()
+            .WithDefaultEntryOptions(new FusionCacheEntryOptions
+            {
+                Duration = TimeSpan.FromMinutes(5),               // fresh for 5 minutes (Redis, when configured)
+                MemoryCacheDuration = TimeSpan.FromMinutes(1),    // the in-memory level on each instance
+
+                // Fail-safe: if the Customer service fails, serve the last good profile for up to 30 minutes
+                IsFailSafeEnabled = true,
+                FailSafeMaxDuration = TimeSpan.FromMinutes(30),
+                FailSafeThrottleDuration = TimeSpan.FromSeconds(30),   // then try the service again
+
+                // Timeouts: with a stale value to fall back on, do not wait more than 500 ms for the service.
+                // The call finishes in the background and refreshes the cache. Never wait more than 5 s.
+                FactorySoftTimeout = TimeSpan.FromMilliseconds(500),
+                FactoryHardTimeout = TimeSpan.FromSeconds(5),
+
+                // Eager refresh: after 80% of the duration, refresh in the background, so hot keys rarely expire
+                EagerRefreshThreshold = 0.8f
+            })
+            .WithSerializer(new FusionCacheSystemTextJsonSerializer());
+
         var redis = configuration.GetConnectionString("Redis");
         if (!string.IsNullOrWhiteSpace(redis))
         {
@@ -66,16 +90,13 @@ public static class DependencyInjection
                 options.Configuration = redis;
                 options.InstanceName = "payments:";
             });
+
+            fusion
+                .WithRegisteredDistributedCache()   // Redis becomes the shared second level (L2)
+                .WithBackplane(new RedisBackplane(new RedisBackplaneOptions { Configuration = redis }));   // tells other instances to drop their L1 copy
         }
 
-        services.AddHybridCache(options =>
-        {
-            options.DefaultEntryOptions = new HybridCacheEntryOptions
-            {
-                Expiration = TimeSpan.FromMinutes(5),
-                LocalCacheExpiration = TimeSpan.FromMinutes(1)
-            };
-        });
+        fusion.AsHybridCache();   // register FusionCache as the HybridCache implementation
     }
 
     private static void AddCustomerProfiles(IServiceCollection services, IConfiguration configuration)

@@ -20,7 +20,15 @@ I write the plan as a design document (RFC, request for comments), so the team c
 - Threat model: how an attacker could abuse it
 - ADRs (architecture decision records): one per decision, with why I chose it and what it costs
 
-The FRs are one section of the RFC, not the RFC itself. The RFC is the whole proposal. An ADR records one decision the RFC leads to. ADRs live in the repository next to the code, so they change in the same pull request.
+The FRs are one section of the RFC, not the RFC itself. The RFC is the whole proposal. An ADR records one decision the RFC leads to.
+
+Where teams keep RFCs and ADRs varies:
+
+- In a wiki such as Confluence, or a central architecture repository: easy for architects and other teams to find, search and comment on. This is common in larger companies, and for decisions that affect more than one service.
+- In the service's own repository (a `docs/adr` folder): the decision is reviewed in the same pull request as the code, and it cannot drift from the code unnoticed. This suits decisions inside one service.
+- Both: decisions across services in the central place, decisions inside one service in its repository, with links between them.
+
+This sample is one service, so I keep its documents in the repository's `docs/` folder.
 
 ## Functional requirements
 
@@ -101,8 +109,8 @@ Non-functional requirements (NFRs) say how well the system must do its job. Each
 | Idempotency and consistency | One payment per request ID, across servers, restarts and races; the payment and its event always agree | [ADR 9: idempotency filter](../adr/0009-exactly-once-with-a-claim-first-idempotency-filter.md); [ADR 10: SQL Server](../adr/0010-sql-server-with-ef-core.md); [ADR 13: outbox](../adr/0013-publish-events-through-a-transactional-outbox.md) |
 | Correctness | Valid amounts only, fees by agreed rules and rounding, pricing never taken from the caller | [ADR 2: DDD](../adr/0002-domain-driven-design-for-the-payment-rules.md); [ADR 4: DI and fee strategy](../adr/0004-dependency-injection-options-and-a-fee-strategy.md); [ADR 8: Entra ID](../adr/0008-entra-id-tokens-and-trust-nothing-the-caller-says-about-money.md) |
 | Security | Only allowed callers may pay; no secrets in code or configuration | [ADR 8: Entra ID](../adr/0008-entra-id-tokens-and-trust-nothing-the-caller-says-about-money.md); [ADR 16: Container Apps](../adr/0016-azure-container-apps-with-managed-identity.md) |
-| Reliability and resilience | Keep working when a dependency is slow or down; never lose an event | [ADR 7: two entry points](../adr/0007-two-entry-points-and-webhooks-for-partners.md); [ADR 12: resilience](../adr/0012-resilience-on-every-outgoing-call.md); [ADR 13: outbox](../adr/0013-publish-events-through-a-transactional-outbox.md) |
-| Performance and scalability | Handle growing load on more servers; do not block threads or call a dependency on every request | [ADR 1: microservice](../adr/0001-a-separate-payment-microservice.md); [ADR 5: async I/O](../adr/0005-async-i-o-and-an-injectable-clock.md); [ADR 7: two entry points](../adr/0007-two-entry-points-and-webhooks-for-partners.md); [ADR 11: caching](../adr/0011-cache-customer-profiles-with-hybridcache.md) |
+| Reliability and resilience | Keep working when a dependency is slow or down; never lose an event | [ADR 7: two entry points](../adr/0007-two-entry-points-and-webhooks-for-partners.md); [ADR 11: caching](../adr/0011-cache-customer-profiles-with-fusioncache-behind-hybridcache.md); [ADR 12: resilience](../adr/0012-resilience-on-every-outgoing-call.md); [ADR 13: outbox](../adr/0013-publish-events-through-a-transactional-outbox.md) |
+| Performance and scalability | Handle growing load on more servers; do not block threads or call a dependency on every request | [ADR 1: microservice](../adr/0001-a-separate-payment-microservice.md); [ADR 5: async I/O](../adr/0005-async-i-o-and-an-injectable-clock.md); [ADR 7: two entry points](../adr/0007-two-entry-points-and-webhooks-for-partners.md); [ADR 11: caching](../adr/0011-cache-customer-profiles-with-fusioncache-behind-hybridcache.md) |
 | Observability | See what each payment did, and alert someone when something goes wrong | [ADR 14: observability](../adr/0014-observability-from-day-one.md) |
 | Maintainability and testability | Change rules and infrastructure safely; prove the hard cases, such as races, with tests | [ADR 2: DDD](../adr/0002-domain-driven-design-for-the-payment-rules.md); [ADR 3: clean architecture](../adr/0003-clean-architecture-inside-the-service.md); [ADR 4: DI and fee strategy](../adr/0004-dependency-injection-options-and-a-fee-strategy.md); [ADR 6: minimal APIs](../adr/0006-minimal-apis-with-problem-details.md); [ADR 15: tests](../adr/0015-unit-tests-plus-integration-tests-on-a-real-database.md) |
 | Deployability | Every environment built from code; every change tested and released the same way | [ADR 16: Container Apps](../adr/0016-azure-container-apps-with-managed-identity.md); [ADR 17: Terraform and pipelines](../adr/0017-terraform-and-pipelines-for-every-change.md) |
@@ -116,4 +124,4 @@ In the rest of this lesson I meet these requirements one decision at a time. For
 | [Lesson 2: Memory Management and Garbage Collection](https://www.immortalbrains.com/fullstack-memory-gc) | No hot paths that need pooling or `Span<T>`; the service is I/O-bound |
 | [Lesson 10: Integration and Migration](https://www.immortalbrains.com/fullstack-integration-migration) | A single new service: no legacy system to migrate or wrap |
 | [Lesson 18: React Architecture](https://www.immortalbrains.com/fullstack-react-architecture); [Lesson 19: Web Performance, Accessibility and Front-End Security](https://www.immortalbrains.com/fullstack-web-performance-security) | The frontend sample comes next |
-| [Lesson 20: AI Engineering](https://www.immortalbrains.com/fullstack-ai-engineering) | No AI features in a payment flow |
+| [Lesson 20: AI Engineering](https://www.immortalbrains.com/fullstack-ai-engineering) | No AI features in the payment flow. For AI agents that apply this way of working to your own requirements, see [Use this design on your own requirements](https://www.immortalbrains.com/fullstack-sample-payment-service#use-this-design-on-your-own-requirements) |

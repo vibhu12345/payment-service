@@ -46,7 +46,7 @@ Check after steps 2, 7, 9 and 13: `dotnet build -warnaserror`. Check after steps
 
 1. Put the interface in Application (copy `ICustomerProfileProvider` in `src/Payments.Application/Customers/CustomerProfile.cs`), and the client in Infrastructure (copy `src/Payments.Infrastructure/Customers/CustomerSources.cs`).
 2. Register it with `AddHttpClient<...>().AddStandardResilienceHandler()` in `src/Payments.Infrastructure/DependencyInjection.cs`.
-3. Cache reference data with `HybridCache` (copy `CachedCustomerProfileProvider.cs`).
+3. Cache reference data through the `HybridCache` interface (copy `CachedCustomerProfileProvider.cs`). FusionCache is the implementation, set up once in `AddCaching`: expiry, fail-safe and timeouts come from its defaults.
 4. If the URL comes from a user or a partner, use the SSRF guard (copy `src/Payments.Infrastructure/Webhooks/SafeWebhookHandler.cs`).
 
 ## Recipe E: a new setting

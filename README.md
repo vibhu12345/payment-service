@@ -20,7 +20,7 @@ The design is written down in [`docs/`](docs/README.md): the [RFC](docs/rfc/0001
 | A duplicate returns `0`, which looks like a valid fee | A retry gets the **first response replayed**: the same status (`201`), `Location` and body, plus an `Idempotent-Replayed: true` header |
 | The same key reused with a different amount is silently treated as a duplicate | The request body is hashed. Same key + different body returns `422 Unprocessable Entity` |
 | `SavePayment` and `PublishPaymentEvent` are separate writes (a dual write): a crash between them loses or invents an event | **Transactional outbox**: the payment and its event are saved in one transaction, and a background processor publishes the event to Azure Service Bus |
-| Customer limits are cached forever, so a changed limit is never seen | `HybridCache` (in memory, plus Redis when configured) with a 5-minute expiry |
+| Customer limits are cached forever, so a changed limit is never seen | `HybridCache` backed by FusionCache (in memory, plus Redis and a backplane when configured), with a 5-minute expiry, and fail-safe if the Customer service is down |
 | The account type comes from the caller, so anyone can claim `"PREMIUM"` and pay a lower fee | The account type is read from the customer's profile, never from the request |
 | Magic string `"PREMIUM"` and fee rates hard-coded in an if/else | An `AccountType` enum, and one fee policy per account type (the strategy pattern), with rates in configuration |
 | No rounding rule for fees | Fees are rounded to two decimals with an explicit rounding mode |
@@ -36,7 +36,7 @@ Clean architecture: dependencies point inwards, and the domain depends on nothin
 ```
 Payments.Api            HTTP endpoints, auth, Problem Details, OpenTelemetry, health checks
    │
-Payments.Infrastructure EF Core + SQL Server, outbox processor, Service Bus, HybridCache, Customer service client
+Payments.Infrastructure EF Core + SQL Server, outbox processor, Service Bus, FusionCache (behind HybridCache), Customer service client
    │
 Payments.Application    ProcessPaymentHandler, validation, fee calculator, interfaces (ports)
    │
@@ -240,7 +240,7 @@ The integration tests include a concurrency test: 10 parallel requests with the 
 | Setting | Purpose |
 |---|---|
 | `ConnectionStrings:Payments` | SQL Server or Azure SQL |
-| `ConnectionStrings:Redis` | Optional. Adds Redis as the shared cache level |
+| `ConnectionStrings:Redis` | Optional. Adds Redis as the shared cache level, and the backplane that keeps each instance's in-memory copy in sync |
 | `Auth:Authority`, `Auth:Audience` | Your Entra ID tenant and the API's app ID URI |
 | `Fees:Rates:Standard`, `Fees:Rates:Premium` | Fee rate per account type (0.02 = 2%). Checked at startup |
 | `CustomerService:BaseUrl` | The Customer service. When empty, customers come from `LocalCustomers` |

@@ -14,7 +14,7 @@ Each file records one decision: the context, why I chose it, and the consequence
 | 0008 | [Entra ID tokens, and trust nothing the caller says about money](0008-entra-id-tokens-and-trust-nothing-the-caller-says-about-money.md) | Accepted |
 | 0009 | [Exactly once with a claim-first idempotency filter](0009-exactly-once-with-a-claim-first-idempotency-filter.md) | Accepted |
 | 0010 | [SQL Server with EF Core](0010-sql-server-with-ef-core.md) | Accepted |
-| 0011 | [Cache customer profiles with HybridCache](0011-cache-customer-profiles-with-hybridcache.md) | Accepted |
+| 0011 | [Cache customer profiles with FusionCache behind HybridCache](0011-cache-customer-profiles-with-fusioncache-behind-hybridcache.md) | Accepted |
 | 0012 | [Resilience on every outgoing call](0012-resilience-on-every-outgoing-call.md) | Accepted |
 | 0013 | [Publish events through a transactional outbox](0013-publish-events-through-a-transactional-outbox.md) | Accepted |
 | 0014 | [Observability from day one](0014-observability-from-day-one.md) | Accepted |
