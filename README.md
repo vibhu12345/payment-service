@@ -237,8 +237,8 @@ Run it twice: both calls return `201` with the same body, and the second has `Id
 ## Run the tests
 
 ```bash
-dotnet test tests/Payments.UnitTests
-dotnet test tests/Payments.IntegrationTests   # needs Docker running
+dotnet test --project tests/Payments.UnitTests
+dotnet test --project tests/Payments.IntegrationTests   # needs Docker running
 ```
 
 The integration tests include a concurrency test: 10 parallel requests with the same key must create exactly one payment; the others get 409 or the replayed 201.
