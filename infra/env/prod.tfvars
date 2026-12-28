@@ -5,7 +5,7 @@ sql_admin_group_object_id = "00000000-0000-0000-0000-000000000000"
 sql_sku                   = "S1"
 
 auth_authority       = "https://login.microsoftonline.com/<tenant-id>/v2.0"
-auth_audience        = "api://payments-api"
+auth_audience        = "<api-client-id>"
 customer_service_url = "https://customers.internal.example.com"
 
 cpu          = 1

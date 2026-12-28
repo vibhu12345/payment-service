@@ -1,0 +1,94 @@
+# Puts one image per commit into the registry, rolls it out and checks the new version.
+# It runs only when someone starts it, because it needs an Azure subscription.
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment
+        type: choice
+        options: [dev, prod]
+        default: dev
+
+permissions:
+  contents: read
+  id-token: write          # OIDC login: no stored Azure secret
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ inputs.environment }}   # add required reviewers to prod in the GitHub settings
+    env:
+      TARGET: ${{ inputs.environment }}
+      ACR_NAME: ${{ vars.ACR_NAME }}
+      ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+      SOURCE_ACR_LOGIN_SERVER: ${{ vars.SOURCE_ACR_LOGIN_SERVER }}   # prod only: the dev registry
+      CONTAINER_APP_NAME: ${{ vars.CONTAINER_APP_NAME }}
+      RESOURCE_GROUP: ${{ vars.RESOURCE_GROUP }}
+      REPOSITORY_AND_TAG: payments-api:${{ github.sha }}
+      IMAGE: ${{ vars.ACR_LOGIN_SERVER }}/payments-api:${{ github.sha }}
+    steps:
+      - name: Check the settings
+        run: |
+          for name in ACR_NAME ACR_LOGIN_SERVER CONTAINER_APP_NAME RESOURCE_GROUP; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty. Add the Azure variables from the README to the '$TARGET' environment."
+              exit 1
+            fi
+          done
+          if [ "$TARGET" = "prod" ] && [ -z "$SOURCE_ACR_LOGIN_SERVER" ]; then
+            echo "::error::SOURCE_ACR_LOGIN_SERVER is empty. Production must use the image that was tested in dev."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # dev builds the image. prod copies that same image, so it is never built twice.
+      - name: Put the image into the registry
+        run: |
+          if az acr repository show --name "$ACR_NAME" --image "$REPOSITORY_AND_TAG" > /dev/null 2>&1; then
+            echo "The registry already has the image for this commit."
+          elif [ "$TARGET" = "prod" ]; then
+            az acr import --name "$ACR_NAME" --source "$SOURCE_ACR_LOGIN_SERVER/$REPOSITORY_AND_TAG" --image "$REPOSITORY_AND_TAG"
+          else
+            az acr login --name "$ACR_NAME"
+            docker build -t "$IMAGE" .
+            docker push "$IMAGE"
+          fi
+
+      - name: Roll out
+        run: az containerapp update --name "$CONTAINER_APP_NAME" --resource-group "$RESOURCE_GROUP" --image "$IMAGE" --output none
+
+      # The old version keeps answering until the new one is ready, so wait for the new one first
+      - name: Wait for the new version
+        run: |
+          show() { az containerapp show --name "$CONTAINER_APP_NAME" --resource-group "$RESOURCE_GROUP" --query "$1" --output tsv; }
+          for _ in $(seq 1 30); do
+            latest=$(show properties.latestRevisionName)
+            ready=$(show properties.latestReadyRevisionName)
+            if [ -n "$latest" ] && [ "$latest" = "$ready" ]; then
+              echo "$latest is ready."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::$latest was not ready after five minutes. The last ready version is still running."
+          exit 1
+
+      - name: Smoke test
+        run: |
+          host=$(az containerapp show --name "$CONTAINER_APP_NAME" --resource-group "$RESOURCE_GROUP" --query properties.configuration.ingress.fqdn --output tsv)
+          curl -fsS --retry 10 --retry-delay 5 --retry-all-errors "https://$host/health/ready"

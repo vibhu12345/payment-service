@@ -1,0 +1,40 @@
+# Builds the solution and runs every test. It needs no Azure account and no secrets.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new commit on the same branch cancels the older run
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore PaymentService.sln
+
+      - name: Build
+        run: dotnet build PaymentService.sln --configuration Release --no-restore
+
+      - name: Unit tests
+        run: dotnet test tests/Payments.UnitTests/Payments.UnitTests.csproj --configuration Release --no-build
+
+      # Testcontainers starts a real SQL Server. Docker is already installed on this runner.
+      - name: Integration tests
+        run: dotnet test tests/Payments.IntegrationTests/Payments.IntegrationTests.csproj --configuration Release --no-build

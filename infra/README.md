@@ -8,7 +8,7 @@ This folder creates everything the Payment Service needs in Azure:
 | User-assigned managed identity | The API's identity. It pulls images, uses the database and sends events, with no secrets |
 | Container registry (ACR) | Stores the API's images. The identity has `AcrPull` |
 | Azure SQL server and `Payments` database | Entra ID authentication only: no SQL passwords exist |
-| Service Bus namespace and `payments` topic | Duplicate detection on, so a message the outbox sends twice is dropped. The identity can only send to this topic |
+| Service Bus namespace and `payments` topic | Duplicate detection on, so a message the outbox sends twice is dropped. The identity can send to this topic, and it can receive only from the `payment-commands` queue and the `webhooks` subscription |
 | `payment-commands` queue | The second entry point, for callers that don't wait. Duplicate detection on, 10 deliveries before dead-lettering. The identity can only receive from this queue |
 | `webhooks` subscription on the topic | Feeds the webhook dispatcher the same events every other consumer gets. The identity can only receive from it |
 | Container Apps environment and app | Runs the API with health probes and HTTP-based scaling |

@@ -74,7 +74,7 @@ Queue callers inside our Azure estate subscribe to the events. External partners
 | Where the URL comes from | Any caller, on every request | Registered in advance, by someone with the `Webhooks.Manage` permission |
 | SSRF (tricking our server into calling an internal address, such as the cloud metadata endpoint) | Every request is a chance to point us at an internal address | Checked at registration (https only, no private addresses), and every address checked again just before connecting; no redirects |
 | Can the partner trust the call? | Only if each caller arranges something | Every request is signed (Standard Webhooks: `webhook-id`, `webhook-timestamp`, `webhook-signature`) |
-| The partner is down | The result is lost, or the payment code blocks retrying | The delivery is stored and retried for about 30 hours, then marked Failed and can be replayed |
+| The partner is down | The result is lost, or the payment code blocks retrying | The delivery is stored and retried for about 28 hours, then marked Failed and can be replayed |
 | Duplicates | Up to each receiver | Each event is queued once per subscription, and `webhook-id` stays the same on every retry |
 | Effect on payment code | Payment code must call out and handle failures | None: the dispatcher is one more consumer of the events on the topic |
 

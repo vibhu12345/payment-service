@@ -1,0 +1,69 @@
+# Plans the Azure infrastructure and, if you ask for it, applies the plan.
+# It runs only when someone starts it, because it needs an Azure subscription.
+# In a team with a subscription, also run the plan on every pull request that changes infra/.
+name: infra
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment
+        type: choice
+        options: [dev, prod]
+        default: dev
+      apply:
+        description: Apply the plan (run once without this first, and read the plan)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write          # OIDC login: no stored Azure secret
+
+# Two runs must not change the same environment at the same time
+concurrency:
+  group: infra-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  terraform:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.environment }}   # add required reviewers to prod in the GitHub settings
+    defaults:
+      run:
+        working-directory: infra
+    env:
+      TARGET: ${{ inputs.environment }}
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+    steps:
+      - name: Check the settings
+        working-directory: .
+        run: |
+          for name in ARM_CLIENT_ID ARM_TENANT_ID ARM_SUBSCRIPTION_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty. Add the Azure variables from the README to the '$TARGET' environment."
+              exit 1
+            fi
+          done
+
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "~> 1.11"
+
+      - run: terraform init -input=false -backend-config="env/$TARGET.backend.hcl"
+
+      - run: terraform validate
+
+      - run: terraform plan -input=false -var-file="env/$TARGET.tfvars" -out=tfplan
+
+      # The plan stays on this runner. A plan file can hold secrets, so it is not uploaded.
+      - name: Apply the saved plan
+        if: inputs.apply
+        run: terraform apply -input=false tfplan

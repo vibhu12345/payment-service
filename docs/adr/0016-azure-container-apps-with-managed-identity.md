@@ -13,7 +13,7 @@ I run the service as a container on Azure Container Apps (a managed platform tha
 - Containers run the same locally (Docker Compose), in tests and in Azure.
 - Container Apps gives scaling, revisions and health probes without running Kubernetes yourself.
 - No secrets to store, rotate or leak: SQL accepts Entra ID logins only, and Service Bus has key-based access turned off.
-- Least privilege: the identity may only send to the one `payments` topic.
+- The identity gets only the permissions that it needs (least privilege). It can send to the `payments` topic, and it can receive only from the `payment-commands` queue and the `webhooks` subscription.
 
 ## Consequences
 

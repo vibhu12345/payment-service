@@ -49,7 +49,7 @@ variable "auth_authority" {
 
 variable "auth_audience" {
   type        = string
-  description = "The API's application ID URI, for example api://payments-api"
+  description = "The API's client ID (a GUID). Entra v2.0 tokens carry it in the aud claim"
 }
 
 variable "customer_service_url" {

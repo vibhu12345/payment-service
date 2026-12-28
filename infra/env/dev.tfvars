@@ -6,7 +6,7 @@ sql_sku                   = "Basic"
 ensure_database_created   = true
 
 auth_authority = "https://login.microsoftonline.com/<tenant-id>/v2.0"
-auth_audience  = "api://payments-api"
+auth_audience  = "<api-client-id>"
 
 demo_customers = {
   "C-1001" = { account_type = "Premium", per_transaction_limit = 100000 }

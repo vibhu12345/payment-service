@@ -39,6 +39,11 @@ The deploy workflow builds one image per commit and rolls it out:
 
 - [`.github/workflows/deploy.yml`](../../.github/workflows/deploy.yml)
 
+The other two workflows build and test the code, and plan and apply Terraform. In this sample, `infra` and `deploy` run only by hand, because they need an Azure subscription:
+
+- [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
+- [`.github/workflows/infra.yml`](../../.github/workflows/infra.yml)
+
 ## Further reading
 
 [Lesson 15: DevOps: Containers, Infrastructure as Code and CI/CD](https://www.immortalbrains.com/fullstack-devops).

@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/vibhu12345/payment-service/actions/workflows/ci.yml/badge.svg)](https://github.com/vibhu12345/payment-service/actions/workflows/ci.yml)
 
-The sample project for the [FullStack Engineering Course](https://www.immortalbrains.com/fullstack-sample-payment-service) on immortalbrains.com. It brings the course's backend lessons together in one working service.
+The sample project for the [.NET Architect Course](https://www.immortalbrains.com/fullstack-sample-payment-service) on immortalbrains.com. It brings the course's backend lessons together in one working service.
 
 A .NET 10 microservice that processes payments **exactly once per request**. It started as a single `PaymentProcessor` class. This README explains what was wrong with that class, and how this service fixes each problem.
 
@@ -162,11 +162,19 @@ Turn it on with `Webhooks:Enabled = true`. Without Service Bus (local runs), eve
 ## Infrastructure and pipelines
 
 - `infra/`: Terraform for Azure: Container Apps, Azure SQL (Entra ID only), Service Bus with duplicate detection, a container registry and a managed identity. See [infra/README.md](infra/README.md).
-- `.github/workflows/ci.yml`: build, unit tests and integration tests on every pull request.
-- `.github/workflows/infra.yml`: `terraform plan` on pull requests; apply the saved plan after merge.
-- `.github/workflows/deploy.yml`: build the image once, tag it with the commit SHA, push it, roll it out and smoke-test `/health/ready`.
+- `.github/workflows/ci.yml`: builds the solution and runs the unit and integration tests on every pull request and every push to `main`. It needs no Azure account.
+- `.github/workflows/infra.yml`: runs `terraform plan` and, if you select "Apply", applies that saved plan.
+- `.github/workflows/deploy.yml`: puts one image per commit into the registry, tags it with the commit SHA, rolls it out and smoke-tests `/health/ready`. The production run copies the image from the dev registry, so production gets the same image that ran in dev.
 
-The workflows sign in to Azure with OIDC (workload identity federation), so no Azure secret is stored in GitHub. They read these repository variables: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `ACR_NAME`, `ACR_LOGIN_SERVER`, `CONTAINER_APP_NAME`, `RESOURCE_GROUP`.
+`infra` and `deploy` need an Azure subscription, so they run only when you start them by hand (Actions tab, "Run workflow"). In a team with a subscription, also run the plan on every pull request that changes `infra/`.
+
+Both sign in to Azure with OIDC (workload identity federation), so no Azure secret is stored in GitHub. Create two GitHub environments, `dev` and `prod`, add required reviewers to `prod`, and set these variables in each one:
+
+| Variable | Used by |
+|---|---|
+| `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | `infra` and `deploy` |
+| `ACR_NAME`, `ACR_LOGIN_SERVER`, `CONTAINER_APP_NAME`, `RESOURCE_GROUP` | `deploy`. Take the values from the Terraform outputs |
+| `SOURCE_ACR_LOGIN_SERVER` | `deploy`, in `prod` only: the login server of the dev registry |
 
 ## Project layout
 
@@ -241,7 +249,7 @@ The integration tests include a concurrency test: 10 parallel requests with the 
 |---|---|
 | `ConnectionStrings:Payments` | SQL Server or Azure SQL |
 | `ConnectionStrings:Redis` | Optional. Adds Redis as the shared cache level, and the backplane that keeps each instance's in-memory copy in sync |
-| `Auth:Authority`, `Auth:Audience` | Your Entra ID tenant and the API's app ID URI |
+| `Auth:Authority`, `Auth:Audience` | Your Entra ID tenant and the API's client ID |
 | `Fees:Rates:Standard`, `Fees:Rates:Premium` | Fee rate per account type (0.02 = 2%). Checked at startup |
 | `CustomerService:BaseUrl` | The Customer service. When empty, customers come from `LocalCustomers` |
 | `ServiceBus:FullyQualifiedNamespace` | In Azure: uses managed identity, no secret |
