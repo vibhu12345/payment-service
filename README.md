@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/vibhu12345/payment-service/actions/workflows/ci.yml/badge.svg)](https://github.com/vibhu12345/payment-service/actions/workflows/ci.yml)
 
-The sample project for the [.NET Architect Course](https://www.immortalbrains.com/fullstack-sample-payment-service) on immortalbrains.com. It brings the course's backend lessons together in one working service.
+The sample project for the [free .NET Architect Course](https://www.immortalbrains.com/courses/dotnetarchitect) on immortalbrains.com. It brings the course's backend lessons together in one working service. [Lesson 0](https://www.immortalbrains.com/fullstack-sample-payment-service) walks through the design, one decision at a time.
 
 A .NET 10 microservice that processes payments **exactly once per request**. It started as a single `PaymentProcessor` class. This README explains what was wrong with that class, and how this service fixes each problem.
 
@@ -28,6 +28,25 @@ The design is written down in [`docs/`](docs/README.md): the [RFC](docs/rfc/0001
 | No input validation | The request is checked before any work: key, customer, amount (positive, at most two decimals) and currency |
 | Synchronous code, no cancellation, not testable | Async I/O with `CancellationToken` everywhere, and every dependency injected through an interface |
 | No logging, metrics, tracing, health checks or security | Structured logs, OpenTelemetry traces and metrics, liveness and readiness checks, JWT authentication with scopes |
+
+## Learn the ideas behind the code
+
+Each part of this service has a lesson that explains how it works and when to use it. The lessons are free to read, with no sign-up.
+
+| In this repository | Lesson |
+|---|---|
+| Idempotency filter, unique index, parallel requests | [Lesson 5: Idempotency, Concurrency and Distributed Locks](https://www.immortalbrains.com/fullstack-idempotency-concurrency) |
+| Transactional outbox, inbox, command queue, webhooks | [Lesson 9: Event-Driven Design](https://www.immortalbrains.com/fullstack-event-driven) |
+| Layers, domain model, dependencies that point inwards | [Lesson 8: Architecture Styles](https://www.immortalbrains.com/fullstack-architecture-styles) |
+| Dependency injection, options, fee strategy | [Lesson 3: SOLID and Dependency Injection](https://www.immortalbrains.com/fullstack-solid-di) |
+| Minimal APIs, endpoint filters, Problem Details | [Lesson 4: Building Web APIs with ASP.NET Core](https://www.immortalbrains.com/fullstack-aspnetcore-apis) |
+| Customer profile cache with FusionCache and Redis | [Lesson 6: Caching in .NET](https://www.immortalbrains.com/fullstack-caching) |
+| Timeouts, retries and circuit breaker for the Customer service | [Lesson 7: Resilience](https://www.immortalbrains.com/fullstack-resilience) |
+| JWT authentication, scopes, threat model | [Lesson 12: Identity and Security](https://www.immortalbrains.com/fullstack-identity-security) |
+| Terraform, Docker and the GitHub Actions workflows | [Lesson 15: DevOps](https://www.immortalbrains.com/fullstack-devops) |
+| Integration tests with Testcontainers | [Lesson 17: Testing](https://www.immortalbrains.com/fullstack-testing) |
+
+See [all 21 lessons](https://www.immortalbrains.com/courses/dotnetarchitect), from async and memory to Azure, React and AI engineering.
 
 ## Architecture
 
